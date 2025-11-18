@@ -1,44 +1,87 @@
-# generate.py
-
-import torch
-import torch.nn as nn
 import argparse
+import torch
+import sys
+
+# We'll assume your LanguageModel is defined in models/model.py
 from models.model import LanguageModel
-from utils.vocabulary import Vocabulary
-import pickle
-import os
+from transformers import AutoTokenizer  # or any tokenizer you used
 
-def load_vocabulary(vocab_path):
+def generate_text(model, tokenizer, prompt_ids, device, max_new_tokens=20):
     """
-    Loads the vocabulary from a pickle file.
+    Generate text from a given prompt using the trained LanguageModel.
     
     Args:
-        vocab_path (str): Path to the vocab.pkl file.
-    
-    Returns:
-        Vocabulary: An instance of the Vocabulary class.
-    """
-    vocab = Vocabulary.load_vocab(vocab_path)
-    return vocab
+        model (LanguageModel): The trained language model.
+        tokenizer (AutoTokenizer): The tokenizer to convert IDs to tokens (and vice versa).
+        prompt_ids (List[int]): The list of token IDs representing the prompt.
+        device (torch.device): The device to run the model on (CPU or CUDA).
+        max_new_tokens (int): How many new tokens to generate.
 
-def load_model(checkpoint_path, vocab_size, embedding_dim, hidden_dim, num_layers, num_heads, head_division, dropout=0.2, max_seq_len=5000):
-    """
-    Initializes the model architecture and loads the trained weights.
-    
-    Args:
-        checkpoint_path (str): Path to the model checkpoint (.pth file).
-        vocab_size (int): Size of the vocabulary.
-        embedding_dim (int): Dimension of token embeddings.
-        hidden_dim (int): Dimension of hidden layers.
-        num_layers (int): Number of Transformer encoder layers.
-        num_heads (int): Number of attention heads.
-        head_division (dict): Division of heads among metafunctions.
-        dropout (float, optional): Dropout rate. Default is 0.2.
-        max_seq_len (int, optional): Maximum sequence length for positional encoding. Default is 5000.
-    
     Returns:
-        LanguageModel: The initialized model with loaded weights.
+        List[int]: The list of token IDs after generation.
     """
+    model.eval()
+    generated_ids = prompt_ids[:]  # Make a copy so we don't modify the original
+
+    # Move to a tensor on the correct device
+    input_ids = torch.tensor([generated_ids], dtype=torch.long).to(device)
+
+    # Generate tokens one-by-one
+    for _ in range(max_new_tokens):
+        with torch.no_grad():
+            # Forward pass
+            outputs, _ = model(input_ids)
+            # outputs shape: (batch_size=1, vocab_size)
+            
+            # Get the predicted token (greedy approach: argmax)
+            next_token_id = outputs[0].argmax(dim=-1).item()
+            
+            # Append predicted token to the generated sequence
+            generated_ids.append(next_token_id)
+            
+            # Update the input_ids to include the newly predicted token
+            input_ids = torch.tensor([generated_ids], dtype=torch.long).to(device)
+
+    return generated_ids
+
+def main():
+    parser = argparse.ArgumentParser(description="Interact with a trained language model in the terminal.")
+    parser.add_argument("--checkpoint", type=str, required=True,
+                        help="Path to the model checkpoint (e.g. ./checkpoints/model_epoch_15.pth)")
+    parser.add_argument("--max_new_tokens", type=int, default=20,
+                        help="Number of new tokens to generate after the prompt.")
+    args = parser.parse_args()
+
+    # --------------------------
+    # 1. Define device
+    # --------------------------
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Using device: {device}")
+
+    # --------------------------
+    # 2. Load checkpoint
+    # --------------------------
+    checkpoint_data = torch.load(args.checkpoint, map_location=device)
+    print(f"Loaded checkpoint from {args.checkpoint}, epoch {checkpoint_data['epoch']}")
+
+    # --------------------------
+    # 3. Reinitialize the model
+    # --------------------------
+    # You must use the same hyperparams as used during training
+    # (embedding_dim, hidden_dim, num_heads, etc.)
+    # Adjust these to match what's in train.py
+    vocab_size = checkpoint_data.get('vocab_size', 50257)  # or some default
+    embedding_dim = 128
+    hidden_dim = 256
+    num_layers = 2
+    dropout = 0.2
+    num_heads = 16
+    head_division = {
+        'ideational': 5,
+        'interpersonal': 5,
+        'textual': 6
+    }
+
     model = LanguageModel(
         vocab_size=vocab_size,
         embedding_dim=embedding_dim,
@@ -46,191 +89,55 @@ def load_model(checkpoint_path, vocab_size, embedding_dim, hidden_dim, num_layer
         num_layers=num_layers,
         dropout=dropout,
         num_heads=num_heads,
-        head_division=head_division,
-        max_seq_len=max_seq_len
+        head_division=head_division
     )
-    
-    # Load the checkpoint
-    checkpoint = torch.load(checkpoint_path, map_location=torch.device('cpu'))
-    model.load_state_dict(checkpoint['model_state_dict'])
-    model.eval()  # Set model to evaluation mode
-    
-    return model
 
-def tokenize(prompt):
-    """
-    Tokenizes the input prompt. This function should mirror the tokenization process used during training.
-    Modify this function based on your actual tokenization method.
-    
-    Args:
-        prompt (str): The input text prompt.
-    
-    Returns:
-        List[str]: A list of tokens.
-    """
-    # Example tokenization: simple whitespace tokenizer. Replace with your actual tokenizer.
-    tokens = prompt.strip().split()
-    return tokens
-
-def generate_text(model, vocab, prompt, max_length=50, temperature=1.0, top_k=0, top_p=0.0):
-    """
-    Generates text based on the input prompt using the trained model.
-    
-    Args:
-        model (LanguageModel): The trained language model.
-        vocab (Vocabulary): The vocabulary instance.
-        prompt (str): The input text prompt.
-        max_length (int, optional): Maximum number of tokens to generate. Default is 50.
-        temperature (float, optional): Sampling temperature. Higher values increase randomness.
-        top_k (int, optional): Limits sampling to the top_k most probable tokens. 0 disables.
-        top_p (float, optional): Limits sampling to a cumulative probability of top_p. 0.0 disables.
-    
-    Returns:
-        str: The generated text.
-    """
+    # Load the model state
+    model.load_state_dict(checkpoint_data['model_state_dict'])
+    model.to(device)
     model.eval()
-    
-    # Tokenize and numericalize the prompt
-    tokens = tokenize(prompt)
-    numericalized = [vocab.lookup_index(token) for token in tokens]
-    
-    # Convert to tensor
-    input_tensor = torch.tensor([numericalized], dtype=torch.long)  # Shape: (1, sequence_length)
-    
-    generated = tokens.copy()
-    
-    with torch.no_grad():
-        for _ in range(max_length):
-            # Get model outputs
-            outputs, _ = model(input_tensor)  # Shape: (1, vocab_size)
-            logits = outputs.squeeze(0)  # Shape: (vocab_size,)
-            
-            # Apply temperature
-            logits = logits / temperature
-            
-            # Apply top_k and/or top_p filtering
-            if top_k > 0:
-                # Keep only top_k tokens with highest probability
-                top_k = min(top_k, len(logits))
-                indices_to_remove = logits < torch.topk(logits, top_k)[0][..., -1, None]
-                logits[indices_to_remove] = -float('Inf')
-            
-            if top_p > 0.0:
-                sorted_logits, sorted_indices = torch.sort(logits, descending=True)
-                cumulative_probs = torch.softmax(sorted_logits, dim=-1).cumsum(dim=-1)
-                
-                # Remove tokens with cumulative probability above the threshold
-                sorted_indices_to_remove = cumulative_probs > top_p
-                # Shift the indices to the right to keep the first token above the threshold
-                sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].clone()
-                sorted_indices_to_remove[..., 0] = 0
-                
-                # Scatter the removal mask to the original indices
-                indices_to_remove = sorted_indices_to_remove.scatter(1, sorted_indices, sorted_indices_to_remove)
-                logits[indices_to_remove] = -float('Inf')
-            
-            # Convert logits to probabilities
-            probs = torch.softmax(logits, dim=-1)
-            
-            # Sample the next token
-            next_token_idx = torch.multinomial(probs, num_samples=1).item()
-            
-            # Stop if EOS token is generated (if defined)
-            eos_token = '<eos>'
-            if eos_token in vocab.token_to_idx:
-                if next_token_idx == vocab.lookup_index(eos_token):
-                    break
-            
-            # Append the predicted token to the generated list
-            next_token = vocab.lookup_token(next_token_idx)
-            generated.append(next_token)
-            
-            # Prepare the input for the next iteration
-            input_tensor = torch.tensor([numericalized + [next_token_idx]], dtype=torch.long)
-    
-    # Join the tokens into a single string
-    generated_text = ' '.join(generated)
-    return generated_text
 
-def main():
     # --------------------------
-    # 1. Argument Parsing
+    # 4. Load tokenizer
     # --------------------------
-    parser = argparse.ArgumentParser(description="Language Model Text Generation")
-    parser.add_argument('--checkpoint', type=str, required=True, help='Path to the model checkpoint (.pth file)')
-    parser.add_argument('--vocab', type=str, required=True, help='Path to the vocabulary file (vocab.pkl)')
-    parser.add_argument('--prompt', type=str, required=False, default='', help='Input text prompt for generation')
-    parser.add_argument('--max_length', type=int, default=50, help='Maximum number of tokens to generate')
-    parser.add_argument('--temperature', type=float, default=1.0, help='Sampling temperature')
-    parser.add_argument('--top_k', type=int, default=0, help='Top-K sampling (0 to disable)')
-    parser.add_argument('--top_p', type=float, default=0.0, help='Top-P (nucleus) sampling (0.0 to disable)')
-    args = parser.parse_args()
-    
+    # Use the same tokenizer you used in train.py
+    tokenizer = AutoTokenizer.from_pretrained("gpt2")
+    print(f"Tokenizer loaded. Vocab size: {tokenizer.vocab_size}")
+
     # --------------------------
-    # 2. Load Vocabulary
+    # 5. Interactive Loop
     # --------------------------
-    print("Loading vocabulary...")
-    vocab = load_vocabulary(args.vocab)
-    print(f"Vocabulary size: {len(vocab.token_to_idx)}")
-    
-    # --------------------------
-    # 3. Load Model
-    # --------------------------
-    print("Loading model...")
-    # Retrieve model parameters from the checkpoint or define them manually
-    # Here, we'll assume you know the model's hyperparameters
-    # Alternatively, you can save hyperparameters in the checkpoint and load them dynamically
-    # For simplicity, define them manually based on your training script
-    
-    # Define the same hyperparameters used during training
-    EMBEDDING_DIM = 128
-    HIDDEN_DIM = 256
-    NUM_LAYERS = 2
-    NUM_HEADS = 16
-    HEAD_DIVISION = {
-        'ideational': 5,
-        'interpersonal': 5,
-        'textual': 6
-    }
-    DROPOUT = 0.2
-    MAX_SEQ_LEN = 5000  # Adjust if different during training
-    
-    model = load_model(
-        checkpoint_path=args.checkpoint,
-        vocab_size=len(vocab.token_to_idx),
-        embedding_dim=EMBEDDING_DIM,
-        hidden_dim=HIDDEN_DIM,
-        num_layers=NUM_LAYERS,
-        num_heads=NUM_HEADS,
-        head_division=HEAD_DIVISION,
-        dropout=DROPOUT,
-        max_seq_len=MAX_SEQ_LEN
-    )
-    print("Model loaded successfully.")
-    
-    # --------------------------
-    # 4. Interactive Generation
-    # --------------------------
+    print("Interactive generation session. Type your prompt and press Enter.")
+    print("Type 'q' or 'quit' to exit.\n")
+
     while True:
-        prompt = input("\nEnter a prompt (or 'exit' to quit): ")
-        if prompt.lower() == 'exit':
-            print("Exiting text generation.")
+        user_input = input("You> ").strip()
+
+        if user_input.lower() in ["q", "quit"]:
+            print("Exiting.")
             break
-        elif prompt.strip() == '':
-            print("Please enter a valid prompt.")
+
+        if not user_input:
+            print("Please enter a prompt.")
             continue
+
+        # Convert the user's text prompt into token IDs
+        prompt_ids = tokenizer.encode(user_input, add_special_tokens=False)
+
+        # Generate tokens
+        generated_ids = generate_text(model, tokenizer, prompt_ids, device, max_new_tokens=args.max_new_tokens)
         
-        generated_text = generate_text(
-            model=model,
-            vocab=vocab,
-            prompt=prompt,
-            max_length=args.max_length,
-            temperature=args.temperature,
-            top_k=args.top_k,
-            top_p=args.top_p
-        )
+        # Convert generated token IDs back to string
+        generated_text = tokenizer.decode(generated_ids, skip_special_tokens=True)
         
-        print("\nGenerated Text:\n" + generated_text)
+        # Print only the newly generated part OR the entire sequence
+        # If you want only newly generated tokens:
+        #   new_tokens = generated_ids[len(prompt_ids):]
+        #   response = tokenizer.decode(new_tokens, skip_special_tokens=True)
+        # else (for entire text):
+        response = generated_text
+        
+        print(f"Model> {response}\n")
 
 if __name__ == "__main__":
     main()

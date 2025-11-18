@@ -1,4 +1,4 @@
-name: base
+name: my-model-env
 channels:
   - defaults
   - https://repo.anaconda.com/pkgs/main

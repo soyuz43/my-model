@@ -15,7 +15,7 @@ MAX_LENGTH = 1024  # Adjust based on your model's requirements
 # Load the dataset and take a subset for faster processing (e.g., 10%)
 dataset = load_dataset("Skylion007/openwebtext")
 dataset_size = len(dataset['train'])
-subset_size = dataset_size // 10  # Using only 10% for speedup
+subset_size = dataset_size // 500  
 subset = dataset['train'].select(range(subset_size))
 
 # Path to save the HDF5 file
